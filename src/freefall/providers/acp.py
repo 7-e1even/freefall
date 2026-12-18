@@ -216,8 +216,11 @@ class AcpClient:
         self._pending[rid] = fut
         try:
             await self.t.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-            msg = await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError as exc:
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
+            # cancel that lands as the reply arrives (tests/test_no_wait_for.py).
+            async with asyncio.timeout(timeout):
+                msg = await fut
+        except TimeoutError as exc:
             raise ProviderError(f"{self.label} did not answer {method} in {timeout:.0f} s") from exc
         finally:
             self._pending.pop(rid, None)
@@ -410,15 +413,17 @@ class AcpProvider:
         self.timing.mark_headers()
         finished = False
         try:
-            # A deadline per read, not asyncio.timeout(): that would span the
-            # yields below and could cancel the brain's own task.
+            # A deadline per read, never around the yields below: those would
+            # make it cancel the brain's own task. asyncio.timeout_at, not
+            # wait_for: on Python 3.11 wait_for drops a cancel that lands as
+            # the message arrives (tests/test_no_wait_for.py).
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self.turn_timeout_s
             while True:
-                left = deadline - loop.time()
-                if left <= 0:
+                if deadline - loop.time() <= 0:
                     raise TimeoutError
-                msg = await asyncio.wait_for(queue.get(), left)
+                async with asyncio.timeout_at(deadline):
+                    msg = await queue.get()
                 if msg is None:
                     raise ProviderError(f"{self.label} stopped mid-turn{client._tail()}")
                 if msg is _DONE:
@@ -472,6 +477,8 @@ class AcpProvider:
             raise ProviderError(f"{self.label} refused this turn")
         if reason == "cancelled":
             raise ProviderError(f"{self.label} cancelled the turn")
+        if reason == "max_tokens":
+            self.timing.truncated = True
         # end_turn, max_tokens, max_turn_requests, or a newer reason: the text so far stands.
 
     @staticmethod
