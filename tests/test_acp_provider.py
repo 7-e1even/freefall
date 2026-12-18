@@ -499,6 +499,21 @@ def test_refused_and_cancelled_turns_fail(tmp_path, result, match):
     run_memory(turn, consume, tmp_path)
 
 
+@pytest.mark.parametrize("reason, truncated", [("max_tokens", True), ("end_turn", False)])
+def test_max_tokens_marks_the_reply_truncated(tmp_path, reason, truncated):
+    async def turn(t, rid):
+        await t.from_agent.put(say("click 1 2\nclick 6"))
+        await t.from_agent.put({"id": rid, "result": {"stopReason": reason}})
+
+    async def consume(p):
+        out = await drain(p)
+        return out, p.timing.truncated
+
+    (chunks, got), _ = run_memory(turn, consume, tmp_path)
+    assert "".join(chunks) == "click 1 2\nclick 6"
+    assert got is truncated
+
+
 def test_a_prompt_error_is_reported(tmp_path):
     async def turn(t, rid):
         await t.from_agent.put({"id": rid, "error": {"code": -32603, "message": "rate limited"}})
